@@ -1,6 +1,8 @@
 from pathlib import Path
 import re
 import unicodedata
+
+import numpy as np
 import pandas as pd
 
 import preprocessing as prep
@@ -162,48 +164,141 @@ def classify_alert(value: float, min_t: float | None, max_t: float | None) -> st
     return "Normal"
 
 
+def classify_alert_vectorized(
+    values: np.ndarray,
+    min_t: np.ndarray,
+    max_t: np.ndarray,
+) -> np.ndarray:
+    """
+    Vectorized equivalent of classify_alert for arrays.
+    NaN in values -> Normal. Both min and max NaN -> Normal (caller handles no_match).
+    """
+    v = np.asarray(values, dtype=float)
+    mn = np.asarray(min_t, dtype=float)
+    mx = np.asarray(max_t, dtype=float)
+    n = len(v)
+    out = np.full(n, "Normal", dtype=object)
+
+    bad_v = np.isnan(v)
+    no_bounds = np.isnan(mn) & np.isnan(mx)
+    mask_eval = ~bad_v & ~no_bounds
+
+    # --- Range [min, max] ---
+    rng = mask_eval & ~np.isnan(mn) & ~np.isnan(mx)
+    in_rng = rng & (v >= mn) & (v <= mx)
+    out[in_rng] = "Normal"
+
+    below = rng & (v < mn)
+    denom_lo = np.where(np.abs(mn) > 1e-15, np.abs(mn), 1.0)
+    diff_lo = (mn - v) / denom_lo
+    out[below & (diff_lo <= 0.10)] = "Warning"
+    out[below & (diff_lo > 0.10)] = "Critical"
+
+    above = rng & (v > mx)
+    denom_hi = np.where(np.abs(mx) > 1e-15, np.abs(mx), 1.0)
+    diff_hi = (v - mx) / denom_hi
+    out[above & (diff_hi <= 0.10)] = "Warning"
+    out[above & (diff_hi > 0.10)] = "Critical"
+
+    # --- Min only ---
+    min_only = mask_eval & ~np.isnan(mn) & np.isnan(mx)
+    out[min_only & (v >= mn)] = "Normal"
+    bad_m = min_only & (v < mn)
+    denom_m = np.where(np.abs(mn) > 1e-15, np.abs(mn), 1.0)
+    diff_m = (mn - v) / denom_m
+    out[bad_m & (diff_m <= 0.10)] = "Warning"
+    out[bad_m & (diff_m > 0.10)] = "Critical"
+
+    # --- Max only ---
+    max_only = mask_eval & np.isnan(mn) & ~np.isnan(mx)
+    out[max_only & (v <= mx)] = "Normal"
+    bad_x = max_only & (v > mx)
+    denom_x = np.where(np.abs(mx) > 1e-15, np.abs(mx), 1.0)
+    diff_x = (v - mx) / denom_x
+    out[bad_x & (diff_x <= 0.10)] = "Warning"
+    out[bad_x & (diff_x > 0.10)] = "Critical"
+
+    return out
+
+
 def detect_anomalies(sensor_df: pd.DataFrame, thresholds_df: pd.DataFrame) -> pd.DataFrame:
     """
     For each sensor record, generate:
     timestamp, sensor_name, value, threshold_used, alert_level, alert_message
+
+    Optimized: threshold matching runs once per unique sensor (not per row), then
+    classification is vectorized — large Excel files stay responsive.
     """
     threshold_table = build_threshold_table(thresholds_df)
-
-    alerts = []
-    for _, row in sensor_df.iterrows():
-        timestamp = row.get("timestamp")
-        sensor_name = row.get("sensor_name", "unknown")
-        value = row.get("value")
-
-        matched_rule = best_threshold_match(sensor_name, threshold_table)
-
-        if matched_rule is None:
-            threshold_used = "no_match"
-            alert_level = "Normal"
-            alert_message = (
-                f"{sensor_name} = {value}, threshold = no match, alert level = {alert_level}"
-            )
-        else:
-            min_t = matched_rule["min_threshold"]
-            max_t = matched_rule["max_threshold"]
-            threshold_used = matched_rule["threshold_used"]
-            alert_level = classify_alert(value, min_t, max_t)
-            alert_message = (
-                f"{sensor_name} = {value}, threshold = {threshold_used}, alert level = {alert_level}"
-            )
-
-        alerts.append(
-            {
-                "timestamp": timestamp,
-                "sensor_name": sensor_name,
-                "value": value,
-                "threshold_used": threshold_used,
-                "alert_level": alert_level,
-                "alert_message": alert_message,
-            }
+    if sensor_df.empty:
+        return pd.DataFrame(
+            columns=[
+                "timestamp",
+                "sensor_name",
+                "value",
+                "threshold_used",
+                "alert_level",
+                "alert_message",
+            ]
         )
 
-    return pd.DataFrame(alerts)
+    sensor_key = sensor_df["sensor_name"].astype(str)
+    unique_sensors = sensor_key.unique()
+
+    rows = []
+    for s in unique_sensors:
+        matched = best_threshold_match(s, threshold_table)
+        if matched is None:
+            rows.append(
+                {
+                    "sensor_name": s,
+                    "min_threshold": np.nan,
+                    "max_threshold": np.nan,
+                    "threshold_used": "no_match",
+                }
+            )
+        else:
+            rows.append(
+                {
+                    "sensor_name": s,
+                    "min_threshold": matched["min_threshold"],
+                    "max_threshold": matched["max_threshold"],
+                    "threshold_used": matched["threshold_used"],
+                }
+            )
+
+    rules_df = pd.DataFrame(rows)
+    merged = sensor_df.merge(rules_df, on="sensor_name", how="left")
+
+    v = pd.to_numeric(merged["value"], errors="coerce").to_numpy(dtype=float)
+    mn = pd.to_numeric(merged["min_threshold"], errors="coerce").to_numpy(dtype=float)
+    mx = pd.to_numeric(merged["max_threshold"], errors="coerce").to_numpy(dtype=float)
+
+    alert_level_arr = classify_alert_vectorized(v, mn, mx)
+    no_match = merged["threshold_used"].astype(str).to_numpy() == "no_match"
+    alert_level_arr = np.where(no_match, "Normal", alert_level_arr)
+
+    al_series = pd.Series(alert_level_arr, index=merged.index)
+    alert_message = (
+        merged["sensor_name"].astype(str)
+        + " = "
+        + merged["value"].astype(str)
+        + ", threshold = "
+        + merged["threshold_used"].astype(str)
+        + ", alert level = "
+        + al_series.astype(str)
+    )
+
+    return pd.DataFrame(
+        {
+            "timestamp": merged["timestamp"],
+            "sensor_name": merged["sensor_name"],
+            "value": merged["value"],
+            "threshold_used": merged["threshold_used"],
+            "alert_level": al_series.values,
+            "alert_message": alert_message.values,
+        }
+    )
 
 
 def main() -> None:

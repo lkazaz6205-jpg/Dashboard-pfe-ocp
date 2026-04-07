@@ -17,6 +17,37 @@ import interpretation as interp
 st.set_page_config(page_title="Industrial Loader Anomaly Dashboard", layout="wide")
 st.title("Industrial Loader Sensor Anomaly Dashboard")
 st.caption("Beginner-friendly monitoring dashboard built with Streamlit + pandas.")
+st.markdown(
+    """
+    <style>
+        .stApp {background: radial-gradient(circle at top left, #0f1723 0%, #0a0f17 55%, #070b12 100%); color: #e6edf7;}
+        h1, h2, h3 {color: #f4f8ff !important;}
+        [data-testid="stSidebar"] {background: #0a1019; border-right: 1px solid #1d2a3a;}
+        [data-testid="stSidebar"] * {color: #d6e2f1;}
+        .dash-card {
+            background: linear-gradient(160deg, #111a28, #0e1622);
+            border: 1px solid #1f2f44;
+            border-radius: 14px;
+            padding: 14px;
+            box-shadow: 0 0 0.6rem rgba(53, 121, 222, 0.15);
+            margin-bottom: 10px;
+        }
+        .kpi-label {font-size: 0.8rem; color: #9cb0c9; text-transform: uppercase; letter-spacing: 0.5px;}
+        .kpi-value {font-size: 1.7rem; font-weight: 700; color: #f8fbff; margin-top: 4px;}
+        .kpi-trend {font-size: 0.8rem; color: #53d769; margin-top: 2px;}
+        .panel-title {font-size: 1.05rem; font-weight: 700; color: #f4f8ff; margin-bottom: 8px;}
+        .alert-item {
+            background: #0b1320; border: 1px solid #213248; border-radius: 10px; padding: 8px 10px; margin-bottom: 8px;
+        }
+        .alert-critical {border-left: 4px solid #ff5a5a;}
+        .alert-warning {border-left: 4px solid #ffb020;}
+        .alert-normal {border-left: 4px solid #26c281;}
+        .alert-title {font-weight: 600; color: #e6edf7; font-size: 0.9rem;}
+        .alert-sub {font-size: 0.8rem; color: #9cb0c9;}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 # -----------------------------
@@ -154,10 +185,32 @@ if selected_levels:
     filtered_df = filtered_df[filtered_df["alert_level"].isin(selected_levels)]
 
 
+def render_kpi_card(label: str, value: str, hint: str) -> None:
+    st.markdown(
+        f"""
+        <div class="dash-card">
+            <div class="kpi-label">{label}</div>
+            <div class="kpi-value">{value}</div>
+            <div class="kpi-trend">{hint}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def alert_css_class(level: str) -> str:
+    lvl = str(level).lower()
+    if lvl == "critical":
+        return "alert-critical"
+    if lvl == "warning":
+        return "alert-warning"
+    return "alert-normal"
+
+
 # -----------------------------
 # 3) KPI section
 # -----------------------------
-st.subheader("KPIs")
+st.subheader("Engine Monitoring")
 col1, col2, col3, col4, col5 = st.columns(5)
 
 total_records = len(final_df)
@@ -166,17 +219,147 @@ warning_count = int((final_df["alert_level"] == "Warning").sum())
 critical_count = int((final_df["alert_level"] == "Critical").sum())
 sensors_monitored = final_df["sensor_name"].nunique()
 
-col1.metric("Total records", f"{total_records:,}")
-col2.metric("Total alerts", f"{total_alerts:,}")
-col3.metric("Warning alerts", f"{warning_count:,}")
-col4.metric("Critical alerts", f"{critical_count:,}")
-col5.metric("Sensors monitored", f"{sensors_monitored:,}")
+with col1:
+    render_kpi_card("Total records", f"{total_records:,}", "Live stream")
+with col2:
+    render_kpi_card("Total alerts", f"{total_alerts:,}", "Across selected period")
+with col3:
+    render_kpi_card("Warning alerts", f"{warning_count:,}", "Medium severity")
+with col4:
+    render_kpi_card("Critical alerts", f"{critical_count:,}", "Immediate attention")
+with col5:
+    render_kpi_card("Sensors monitored", f"{sensors_monitored:,}", "Active channels")
 
 
 # -----------------------------
-# 4) Alerts table
+# 4) Main panel + alerts panel
 # -----------------------------
-st.subheader("Alerts Table")
+main_col, side_col = st.columns([3.2, 1.25])
+
+with main_col:
+    st.markdown('<div class="panel-title">Model Prediction</div>', unsafe_allow_html=True)
+
+    if filtered_df.empty:
+        st.warning("No data after applying filters. Please adjust filters in the sidebar.")
+    else:
+        chart_sensor = st.selectbox(
+            "Select one sensor for trend chart",
+            options=sorted(filtered_df["sensor_name"].astype(str).unique().tolist()),
+        )
+
+        chart_df = filtered_df[filtered_df["sensor_name"] == chart_sensor].copy()
+        chart_df = chart_df.sort_values("timestamp")
+
+        fig = px.line(
+            chart_df,
+            x="timestamp",
+            y="value",
+            title=f"Sensor trend: {chart_sensor}",
+            template="plotly_dark",
+        )
+
+        # Highlight anomalies (warning + critical)
+        anomaly_points = chart_df[chart_df["alert_level"].isin(["Warning", "Critical"])].copy()
+        if not anomaly_points.empty:
+            colors = anomaly_points["alert_level"].map({"Warning": "#ffb020", "Critical": "#ff5a5a"})
+            fig.add_trace(
+                go.Scatter(
+                    x=anomaly_points["timestamp"],
+                    y=anomaly_points["value"],
+                    mode="markers",
+                    name="Anomalies",
+                    marker=dict(color=colors, size=8, symbol="circle"),
+                    text=anomaly_points["alert_level"],
+                    hovertemplate="Time: %{x}<br>Value: %{y}<br>Level: %{text}<extra></extra>",
+                )
+            )
+
+        # Optional threshold line from matched rule text (example: "max=70.0")
+        threshold_text = str(chart_df["threshold_used"].dropna().iloc[0]) if not chart_df.empty else ""
+        max_match = re.search(r"max=([0-9]+(?:\.[0-9]+)?)", threshold_text)
+        min_match = re.search(r"min=([0-9]+(?:\.[0-9]+)?)", threshold_text)
+
+        if max_match:
+            max_value = float(max_match.group(1))
+            fig.add_hline(y=max_value, line_dash="dash", line_color="#ff5a5a", annotation_text="Max threshold")
+        if min_match:
+            min_value = float(min_match.group(1))
+            fig.add_hline(y=min_value, line_dash="dash", line_color="#26c281", annotation_text="Min threshold")
+
+        fig.update_layout(
+            paper_bgcolor="#101a29",
+            plot_bgcolor="#0e1725",
+            margin=dict(l=10, r=10, t=50, b=10),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        )
+        st.plotly_chart(fig, use_container_width=True)
+
+        st.markdown('<div class="panel-title">Alert Levels (Filtered Data)</div>', unsafe_allow_html=True)
+        level_counts = filtered_df["alert_level"].value_counts().reset_index()
+        level_counts.columns = ["alert_level", "count"]
+        fig_bar = px.bar(
+            level_counts,
+            x="alert_level",
+            y="count",
+            color="alert_level",
+            text="count",
+            color_discrete_map={"Normal": "#26c281", "Warning": "#ffb020", "Critical": "#ff5a5a"},
+            template="plotly_dark",
+        )
+        fig_bar.update_layout(
+            paper_bgcolor="#101a29",
+            plot_bgcolor="#0e1725",
+            margin=dict(l=10, r=10, t=20, b=10),
+            showlegend=False,
+        )
+        st.plotly_chart(fig_bar, use_container_width=True)
+
+with side_col:
+    st.markdown('<div class="panel-title">Alerts</div>', unsafe_allow_html=True)
+    recent_alerts = (
+        filtered_df[filtered_df["alert_level"].isin(["Warning", "Critical"])]
+        .sort_values("timestamp", ascending=False)
+        .head(8)
+    )
+    if recent_alerts.empty:
+        st.markdown('<div class="dash-card">No active warning/critical alerts.</div>', unsafe_allow_html=True)
+    else:
+        for _, row in recent_alerts.iterrows():
+            st.markdown(
+                f"""
+                <div class="alert-item {alert_css_class(row['alert_level'])}">
+                    <div class="alert-title">{row['sensor_name']}</div>
+                    <div class="alert-sub">{row['alert_level']} | value={row['value']}</div>
+                    <div class="alert-sub">{row['timestamp']}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+
+# -----------------------------
+# 5) Alert interpretation + table
+# -----------------------------
+st.markdown('<div class="panel-title">Alert Interpretation</div>', unsafe_allow_html=True)
+
+interpreted_only = filtered_df[filtered_df["alert_level"].isin(["Warning", "Critical"])].copy()
+if interpreted_only.empty:
+    st.info("No warning/critical anomalies in current filter selection.")
+else:
+    show_n = st.slider("Number of interpretation examples", min_value=3, max_value=20, value=8)
+    for _, row in interpreted_only.head(show_n).iterrows():
+        st.markdown(
+            f"""
+            <div class="dash-card">
+                <div class="alert-title">{row['sensor_name']} - {row['alert_level']}</div>
+                <div class="alert-sub">{row['timestamp']}</div>
+                <div style="margin-top:6px;">{row['interpretation_message']}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+st.markdown('<div class="panel-title">Alerts Table</div>', unsafe_allow_html=True)
 table_cols = [
     "timestamp",
     "sensor_name",
@@ -187,87 +370,7 @@ table_cols = [
     "interpretation_message",
 ]
 available_cols = [c for c in table_cols if c in filtered_df.columns]
-st.dataframe(filtered_df[available_cols], use_container_width=True, height=350)
-
-
-# -----------------------------
-# 5) Charts (Plotly)
-# -----------------------------
-st.subheader("Sensor Trend Over Time")
-
-if filtered_df.empty:
-    st.warning("No data after applying filters. Please adjust filters in the sidebar.")
-else:
-    # Pick one sensor for a clear trend chart
-    chart_sensor = st.selectbox(
-        "Select one sensor for trend chart",
-        options=sorted(filtered_df["sensor_name"].astype(str).unique().tolist()),
-    )
-
-    chart_df = filtered_df[filtered_df["sensor_name"] == chart_sensor].copy()
-    chart_df = chart_df.sort_values("timestamp")
-
-    fig = px.line(
-        chart_df,
-        x="timestamp",
-        y="value",
-        title=f"Sensor trend: {chart_sensor}",
-    )
-
-    # Highlight anomalies (warning + critical)
-    anomaly_points = chart_df[chart_df["alert_level"].isin(["Warning", "Critical"])].copy()
-    if not anomaly_points.empty:
-        colors = anomaly_points["alert_level"].map({"Warning": "orange", "Critical": "red"})
-        fig.add_trace(
-            go.Scatter(
-                x=anomaly_points["timestamp"],
-                y=anomaly_points["value"],
-                mode="markers",
-                name="Anomalies",
-                marker=dict(color=colors, size=8, symbol="circle"),
-                text=anomaly_points["alert_level"],
-                hovertemplate="Time: %{x}<br>Value: %{y}<br>Level: %{text}<extra></extra>",
-            )
-        )
-
-    # Optional threshold line from matched rule text (example: "max=70.0")
-    threshold_text = str(chart_df["threshold_used"].dropna().iloc[0]) if not chart_df.empty else ""
-    max_match = re.search(r"max=([0-9]+(?:\.[0-9]+)?)", threshold_text)
-    min_match = re.search(r"min=([0-9]+(?:\.[0-9]+)?)", threshold_text)
-
-    if max_match:
-        max_value = float(max_match.group(1))
-        fig.add_hline(y=max_value, line_dash="dash", line_color="red", annotation_text="Max threshold")
-    if min_match:
-        min_value = float(min_match.group(1))
-        fig.add_hline(y=min_value, line_dash="dash", line_color="green", annotation_text="Min threshold")
-
-    st.plotly_chart(fig, use_container_width=True)
-
-    # Small chart for alerts by level in filtered data
-    st.subheader("Alert Levels (Filtered Data)")
-    level_counts = filtered_df["alert_level"].value_counts().reset_index()
-    level_counts.columns = ["alert_level", "count"]
-    fig_bar = px.bar(level_counts, x="alert_level", y="count", color="alert_level", text="count")
-    st.plotly_chart(fig_bar, use_container_width=True)
-
-
-# -----------------------------
-# 6) Alert interpretation section
-# -----------------------------
-st.subheader("Alert interpretation")
-
-interpreted_only = filtered_df[filtered_df["alert_level"].isin(["Warning", "Critical"])].copy()
-if interpreted_only.empty:
-    st.info("No warning/critical anomalies in current filter selection.")
-else:
-    show_n = st.slider("Number of interpretation examples", min_value=3, max_value=20, value=8)
-    for _, row in interpreted_only.head(show_n).iterrows():
-        st.markdown(
-            f"- **{row['timestamp']}** | **{row['sensor_name']}** | "
-            f"**{row['alert_level']}** -> {row['interpretation_message']}"
-        )
-
+st.dataframe(filtered_df[available_cols], use_container_width=True, height=320)
 
 st.markdown("---")
 st.markdown("Run the app with: `streamlit run app.py`")

@@ -32,9 +32,38 @@ st.markdown(
             box-shadow: 0 0 0.6rem rgba(53, 121, 222, 0.15);
             margin-bottom: 10px;
         }
-        .kpi-label {font-size: 0.8rem; color: #9cb0c9; text-transform: uppercase; letter-spacing: 0.5px;}
-        .kpi-value {font-size: 1.7rem; font-weight: 700; color: #f8fbff; margin-top: 4px;}
-        .kpi-trend {font-size: 0.8rem; color: #53d769; margin-top: 2px;}
+        /* KPI row: equal-height tiles (Streamlit columns + inner markdown stretch) */
+        div[data-testid="stHorizontalBlock"]:has(.kpi-card) {
+            align-items: stretch !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has(.kpi-card) div[data-testid="column"] {
+            display: flex;
+            flex-direction: column;
+        }
+        div[data-testid="stHorizontalBlock"]:has(.kpi-card) div[data-testid="column"] > div {
+            flex: 1 1 auto;
+            display: flex;
+            flex-direction: column;
+        }
+        div[data-testid="stHorizontalBlock"]:has(.kpi-card) div[data-testid="column"] div[data-testid="stMarkdownContainer"] {
+            flex: 1 1 auto;
+            display: flex;
+            flex-direction: column;
+        }
+        .dash-card.kpi-card {
+            height: 100%;
+            min-height: 160px;
+            max-height: 160px;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            margin-bottom: 0;
+            overflow: hidden;
+        }
+        .kpi-label {font-size: 0.8rem; color: #9cb0c9; text-transform: uppercase; letter-spacing: 0.5px; line-height: 1.25; min-height: 2.5em;}
+        .kpi-value {font-size: 1.7rem; font-weight: 700; color: #f8fbff; margin-top: 0; line-height: 1.15; flex-shrink: 0;}
+        .kpi-trend {font-size: 0.8rem; color: #53d769; margin-top: 0; line-height: 1.25; min-height: 2.5em; display: flex; align-items: flex-end;}
         .panel-title {font-size: 1.05rem; font-weight: 700; color: #f4f8ff; margin-bottom: 8px;}
         .alert-item {
             background: #0b1320; border: 1px solid #213248; border-radius: 10px; padding: 8px 10px; margin-bottom: 8px;
@@ -304,7 +333,7 @@ if selected_levels:
 def render_kpi_card(label: str, value: str, hint: str) -> None:
     st.markdown(
         f"""
-        <div class="dash-card">
+        <div class="dash-card kpi-card">
             <div class="kpi-label">{label}</div>
             <div class="kpi-value">{value}</div>
             <div class="kpi-trend">{hint}</div>

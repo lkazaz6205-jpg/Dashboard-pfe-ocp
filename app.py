@@ -51,44 +51,160 @@ st.markdown(
 
 
 # -----------------------------
-# 1) Data source (cloud-friendly)
+# 1) Data source (auto-select local files + optional upload)
 # -----------------------------
-st.sidebar.header("Data source")
-st.sidebar.caption("Use uploads (recommended for Streamlit Cloud) or local `data/` files.")
 
-thresholds_upload = st.sidebar.file_uploader(
-    "Thresholds Excel file",
-    type=["xlsx", "xls"],
-    key="thresholds_file",
+
+def discover_excel_files(root: Path) -> list[str]:
+    """All .xlsx / .xls under project root and ./data (deduped, sorted)."""
+    found: set[str] = set()
+    for pattern in ("*.xlsx", "*.xls"):
+        for p in root.glob(pattern):
+            found.add(str(p.resolve()))
+        data_dir = root / "data"
+        if data_dir.is_dir():
+            for p in data_dir.glob(pattern):
+                found.add(str(p.resolve()))
+    return sorted(found)
+
+
+def auto_pick_excel_paths(paths: list[str]) -> tuple[str | None, str | None, str | None]:
+    """
+    Heuristic auto-selection: thresholds / failure history / sensor values.
+    Picks distinct files when possible.
+    """
+    labeled = [(p, Path(p).name.lower()) for p in paths]
+
+    def pick_best(
+        candidates: list[tuple[str, str]],
+        score_fn,
+    ) -> str | None:
+        best_p: str | None = None
+        best_s = -1.0
+        for p, low in candidates:
+            s = score_fn(low)
+            if s > best_s:
+                best_s, best_p = s, p
+        return best_p if best_s > 0 else None
+
+    def score_threshold(low: str) -> float:
+        s = 0.0
+        for k in ("notification", "alerte", "threshold", "engins", "seuil"):
+            if k in low:
+                s += 2.0
+        return s
+
+    def score_failure(low: str) -> float:
+        if "sensor" in low and "valeur" in low:
+            return 0.0
+        s = 0.0
+        if "export" in low:
+            s += 4.0
+        for k in ("history", "code", "defaut", "anomal"):
+            if k in low:
+                s += 1.0
+        if "pareto" in low or "copie" in low:
+            s -= 3.0
+        return s
+
+    def score_sensor(low: str) -> float:
+        if "sensor" in low and "valeur" in low:
+            return 8.0
+        if "sensor" in low:
+            return 3.0
+        return 0.0
+
+    t = pick_best(labeled, score_threshold)
+    used = {t} if t else set()
+    rest = [(p, low) for p, low in labeled if p not in used]
+    f = pick_best(rest, score_failure)
+    if f:
+        used.add(f)
+    rest2 = [(p, low) for p, low in labeled if p not in used]
+    s_path = pick_best(rest2, score_sensor)
+    return t, f, s_path
+
+
+st.sidebar.header("Data source")
+project_root = Path(__file__).parent.resolve()
+all_excel = discover_excel_files(project_root)
+auto_t, auto_f, auto_s = auto_pick_excel_paths(all_excel)
+
+
+def _index_in_list(items: list[str], preferred: str | None) -> int:
+    if preferred and preferred in items:
+        return items.index(preferred)
+    return 0
+
+
+data_mode = st.sidebar.radio(
+    "How to load files",
+    ("Auto (local Excel)", "Upload from computer"),
+    horizontal=False,
+    help="Auto scans this folder and data/; uploads are for Streamlit Cloud or one-off files.",
 )
-failure_upload = st.sidebar.file_uploader(
-    "Failure history Excel file",
-    type=["xlsx", "xls"],
-    key="failure_file",
-)
-sensor_upload = st.sidebar.file_uploader(
-    "Sensor values Excel file",
-    type=["xlsx", "xls"],
-    key="sensor_file",
-)
+
+thresholds_source = failure_source = sensor_source = None
+
+if data_mode == "Auto (local Excel)":
+    st.sidebar.caption("Files in this project folder and `data/` are listed; defaults are auto-selected.")
+    if not all_excel:
+        st.sidebar.warning("No .xlsx / .xls found. Add files to the project folder or use Upload.")
+    else:
+        def _short_name(path_str: str) -> str:
+            return Path(path_str).name
+
+        def_idx_t = _index_in_list(all_excel, auto_t)
+        def_idx_f = _index_in_list(all_excel, auto_f)
+        def_idx_s = _index_in_list(all_excel, auto_s)
+
+        thresholds_source = st.sidebar.selectbox(
+            "Thresholds Excel file",
+            options=all_excel,
+            index=min(def_idx_t, len(all_excel) - 1),
+            format_func=_short_name,
+            key="auto_thresholds_path",
+        )
+        failure_source = st.sidebar.selectbox(
+            "Failure history Excel file",
+            options=all_excel,
+            index=min(def_idx_f, len(all_excel) - 1),
+            format_func=_short_name,
+            key="auto_failure_path",
+        )
+        sensor_source = st.sidebar.selectbox(
+            "Sensor values Excel file",
+            options=all_excel,
+            index=min(def_idx_s, len(all_excel) - 1),
+            format_func=_short_name,
+            key="auto_sensor_path",
+        )
+else:
+    st.sidebar.caption("Choose three files (same as before).")
+    thresholds_upload = st.sidebar.file_uploader(
+        "Thresholds Excel file",
+        type=["xlsx", "xls"],
+        key="thresholds_file",
+    )
+    failure_upload = st.sidebar.file_uploader(
+        "Failure history Excel file",
+        type=["xlsx", "xls"],
+        key="failure_file",
+    )
+    sensor_upload = st.sidebar.file_uploader(
+        "Sensor values Excel file",
+        type=["xlsx", "xls"],
+        key="sensor_file",
+    )
+    if thresholds_upload and failure_upload and sensor_upload:
+        thresholds_source = thresholds_upload
+        failure_source = failure_upload
+        sensor_source = sensor_upload
 
 
 def get_data_sources():
-    """
-    Return file-like objects (uploads) or local fallback paths from ./data.
-    """
-    if thresholds_upload and failure_upload and sensor_upload:
-        return thresholds_upload, failure_upload, sensor_upload
-
-    base = Path(__file__).parent / "data"
-    thresholds_file = base / "notification   Alerte Engins.xlsx"
-    failure_file = base / "994F1_export_ 31-12-2024 01-01-2026 23-02-2026.xlsx"
-    sensor_file = base / "994F1_sensor_valeur_JAN.xlsx"
-
-    if thresholds_file.exists() and failure_file.exists() and sensor_file.exists():
-        return str(thresholds_file), str(failure_file), str(sensor_file)
-
-    return None, None, None
+    """Return open file-like uploads or path strings for prep.load_*."""
+    return thresholds_source, failure_source, sensor_source
 
 
 @st.cache_data
@@ -124,8 +240,8 @@ def load_final_dataframe(thresholds_source, failure_source, sensor_source) -> tu
 thresholds_source, failure_source, sensor_source = get_data_sources()
 if not all([thresholds_source, failure_source, sensor_source]):
     st.info(
-        "Upload the 3 required Excel files from the sidebar, or put them inside a local `data/` folder "
-        "with their expected filenames."
+        "In the sidebar, choose **Auto (local Excel)** and pick three files (defaults are auto-selected), "
+        "or **Upload from computer** and provide all three files."
     )
     st.stop()
 

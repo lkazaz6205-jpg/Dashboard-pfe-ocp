@@ -1,0 +1,4 @@
+sensor,warning_threshold,critical_threshold
+temperature_huile,80,85
+pression_huile,3.2,2.8
+niveau_huile,78.5,77.8

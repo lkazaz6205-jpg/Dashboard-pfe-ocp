@@ -1,0 +1,5 @@
+timestamp,failure_type,component,severity
+2025-03-20 10:00:00,Cooling blockage,Radiator,WARNING
+2025-03-22 15:30:00,Oil pump wear,Oil Circuit,CRITIQUE
+2025-03-30 09:15:00,Oil leakage,Engine block,WARNING
+2025-04-05 11:40:00,High temperature,Cooling system,CRITIQUE
